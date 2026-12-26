@@ -1,1 +1,13 @@
-
+{
+  "type": "minecraft:crafting_shapeless",
+  "category": "building",
+  "ingredients": [
+    {
+      "item": "minecraft:oak_log"
+    }
+  ],
+  "result": {
+    "id": "realdepth:bark_log",
+    "count": 1
+  }
+}
