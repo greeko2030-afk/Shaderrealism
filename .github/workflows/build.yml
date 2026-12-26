@@ -11,6 +11,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Generate models, textures and data files
+        run: |
+          pip install pillow
+          python tools/generate_assets.py
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
