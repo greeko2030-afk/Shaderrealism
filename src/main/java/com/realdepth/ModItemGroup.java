@@ -7,16 +7,17 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.CreativeModeTab;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.block.Block;
 
 public final class ModItemGroup {
 
     public static final CreativeModeTab TAB = FabricItemGroup.builder()
             .title(Component.translatable("itemGroup.realdepth.main"))
-            .icon(() -> new ItemStack(ModBlocks.REAL_BRICKS))
+            .icon(() -> new ItemStack(ModBlocks.BLOCKS.get("real_stone")))
             .displayItems((params, output) -> {
-                output.accept(ModBlocks.REAL_BRICKS);
-                output.accept(ModBlocks.STONE_SETTS);
-                output.accept(ModBlocks.BARK_LOG);
+                for (Block block : ModBlocks.BLOCKS.values()) {
+                    output.accept(block);
+                }
             })
             .build();
 
