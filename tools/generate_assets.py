@@ -5,10 +5,12 @@ Real Depth - asset generator.
 Usage:   python tools/generate_assets.py
 (requires Pillow: pip install pillow)
 
-Generates block models (JSON), textures, blockstates, loot tables, recipes, tags and lang files.
-Edit the CONFIG section below and run again to get new depths / sizes.
+Generates block models (JSON), textures, blockstates, loot tables, recipes, tags, lang files
+and realdepth_blocks.json (the block registry list that the Java code reads at startup).
+Edit the CONFIG section or the block tables below and run again.
 """
 import json
+import math
 import random
 from pathlib import Path
 
@@ -18,9 +20,13 @@ from PIL import Image
 # 1 block = 1 meter = 16 units  =>  1 unit = 62.5 mm
 MM_PER_UNIT = 62.5
 
-# Real relief depths (mm) are a tiny fraction of one texture pixel at 1x scale, so they are almost invisible.
-# Only the *depth* is multiplied by this factor. Use 1.0 for exact real-world depth.
+# Applies to the "manufactured" blocks (bricks, setts, bark): real relief depths (mm) are a tiny
+# fraction of one texture pixel at 1x scale, so only the *depth* is multiplied by this factor.
 DEPTH_BOOST = 3.0
+
+# Rock blocks: number of relief cells per face edge (cell = 16 / ROCK_GRID units).
+# Lower = lighter models (better for low-end PCs), higher = finer relief.
+ROCK_GRID = 8
 # ==================================================
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -37,8 +43,18 @@ def mm(v):
 DIRS = ["north", "south", "east", "west", "up", "down"]
 OPP = {"north": "south", "south": "north", "east": "west", "west": "east", "up": "down", "down": "up"}
 
+# For each relief face: the world direction of the (u1, u2, v1, v2) edges of a cell.
+EDGE_DIR = {
+    "north": ("west", "east", "down", "up"),
+    "south": ("east", "west", "down", "up"),
+    "west": ("north", "south", "down", "up"),
+    "east": ("south", "north", "down", "up"),
+    "up": ("west", "east", "north", "south"),
+    "down": ("west", "east", "north", "south"),
+}
+
 # ---------------------------------------------------------------
-# Block definitions. Sources for depth_mm and joint sizes are listed in README.md ("Sources").
+# Manufactured blocks (bricks / setts / bark). Sources: see README.md ("Sources").
 # ---------------------------------------------------------------
 BLOCKS = {
     "real_bricks": dict(
@@ -49,6 +65,7 @@ BLOCKS = {
         depth_mm=10, jitter=0.0,
         tex=dict(feat="brick_face", core="mortar", flat="brick_face"),
         tool="pickaxe", recipe=("stonecutting", "minecraft:bricks"),
+        props=dict(hardness=2.0, resistance=6.0, sound="stone", map="COLOR_RED", requires_tool=True),
     ),
     "stone_setts": dict(
         title="Stone Setts",
@@ -58,6 +75,7 @@ BLOCKS = {
         depth_mm=5, jitter=0.0,
         tex=dict(feat="granite_top", core="granite_joint", flat="granite_side"),
         tool="pickaxe", recipe=("stonecutting", "minecraft:granite"),
+        props=dict(hardness=2.5, resistance=6.0, sound="stone", map="STONE", requires_tool=True),
     ),
     "bark_log": dict(
         title="Bark Log",
@@ -67,8 +85,68 @@ BLOCKS = {
         depth_mm=15, jitter=0.2,  # furrow depth is an ASSUMPTION (no figure found in sources)
         tex=dict(feat="bark", core="bark_core", flat="log_end"),
         tool="axe", recipe=("shapeless", "minecraft:oak_log"),
+        props=dict(hardness=2.0, resistance=2.0, sound="wood", map="WOOD", requires_tool=False),
     ),
 }
+
+# ---------------------------------------------------------------
+# Phase 1: category "Stone & Underground".
+# Rock relief values (d1/d2 = relief depth levels in units) are ARTISTIC ESTIMATES scaled for
+# visibility, not measured data. Vanilla textures are reused (minecraft:block/...).
+# kind: noise | cobble | strata | ridges
+# ---------------------------------------------------------------
+ROCK_DEFAULTS = dict(kind="noise", scale=3.0, t1=0.42, t2=0.72, pts=9, hardness=1.5, resistance=6.0,
+                     sound="stone", map="STONE", tier="none", crystal=None, drop=None,
+                     unbreakable=False, ingredient=None)
+
+
+def rock(id_, title, tex, d1, d2, **kw):
+    spec = dict(ROCK_DEFAULTS)
+    spec.update(kw)
+    spec.update(id=id_, title=title, tex=tex, d1=d1, d2=d2)
+    return spec
+
+
+MC = "minecraft:block/"
+# ore drops: item, min count, max count, fortune formula
+ORES = [
+    ("coal", "Coal", MC + "coal_block", "stone", ("minecraft:coal", 1, 1, "ore_drops")),
+    ("iron", "Iron", MC + "raw_iron_block", "stone", ("minecraft:raw_iron", 1, 1, "ore_drops")),
+    ("copper", "Copper", MC + "raw_copper_block", "stone", ("minecraft:raw_copper", 2, 5, "ore_drops")),
+    ("gold", "Gold", MC + "raw_gold_block", "iron", ("minecraft:raw_gold", 1, 1, "ore_drops")),
+    ("redstone", "Redstone", MC + "redstone_block", "iron", ("minecraft:redstone", 4, 5, "uniform_bonus_count")),
+    ("lapis", "Lapis", MC + "lapis_block", "stone", ("minecraft:lapis_lazuli", 4, 9, "ore_drops")),
+    ("diamond", "Diamond", MC + "diamond_block", "iron", ("minecraft:diamond", 1, 1, "ore_drops")),
+    ("emerald", "Emerald", MC + "emerald_block", "iron", ("minecraft:emerald", 1, 1, "ore_drops")),
+]
+
+ROCKS = [
+    rock("real_stone", "Real Stone", MC + "stone", 0.5, 1.1, ingredient="minecraft:stone"),
+    rock("real_cobblestone", "Real Cobblestone", MC + "cobblestone", 0.7, 1.5, kind="cobble",
+         hardness=2.0, ingredient="minecraft:cobblestone"),
+    rock("real_mossy_cobblestone", "Real Mossy Cobblestone", MC + "mossy_cobblestone", 0.7, 1.5, kind="cobble",
+         hardness=2.0, ingredient="minecraft:mossy_cobblestone"),
+    rock("real_deepslate", "Real Deepslate", MC + "deepslate", 0.5, 1.1, kind="strata", hardness=3.0,
+         sound="deepslate", map="DEEPSLATE", ingredient="minecraft:deepslate"),
+    rock("real_cobbled_deepslate", "Real Cobbled Deepslate", MC + "cobbled_deepslate", 0.7, 1.5, kind="cobble",
+         hardness=3.5, sound="deepslate", map="DEEPSLATE", ingredient="minecraft:cobbled_deepslate"),
+    rock("real_andesite", "Real Andesite", MC + "andesite", 0.4, 0.9, ingredient="minecraft:andesite"),
+    rock("real_diorite", "Real Diorite", MC + "diorite", 0.4, 0.9, map="QUARTZ", ingredient="minecraft:diorite"),
+    rock("real_granite", "Real Granite", MC + "granite", 0.5, 1.1, map="DIRT", ingredient="minecraft:granite"),
+    rock("real_tuff", "Real Tuff", MC + "tuff", 0.6, 1.3, scale=4.0, sound="tuff", map="TERRACOTTA_GRAY",
+         ingredient="minecraft:tuff"),
+    rock("real_calcite", "Real Calcite", MC + "calcite", 0.2, 0.5, hardness=0.75, resistance=0.75,
+         sound="calcite", map="TERRACOTTA_WHITE", ingredient="minecraft:calcite"),
+    rock("real_dripstone_block", "Real Dripstone Block", MC + "dripstone_block", 0.5, 1.1, kind="ridges",
+         resistance=1.0, sound="dripstone", map="TERRACOTTA_BROWN", ingredient="minecraft:dripstone_block"),
+]
+for _id, _name, _crystal, _tier, _drop in ORES:
+    ROCKS.append(rock(f"real_{_id}_ore", f"Real {_name} Ore", MC + "stone", 0.5, 1.1, hardness=3.0, resistance=3.0,
+                      tier=_tier, crystal=_crystal, drop=_drop, ingredient=f"minecraft:{_id}_ore"))
+ROCKS.append(rock("real_ancient_debris", "Real Ancient Debris", MC + "ancient_debris_side", 0.6, 1.3,
+                  hardness=30.0, resistance=1200.0, sound="debris", map="COLOR_BROWN", tier="diamond",
+                  ingredient="minecraft:ancient_debris"))
+ROCKS.append(rock("real_bedrock", "Real Bedrock", MC + "bedrock", 0.8, 1.8, unbreakable=True))
 
 
 def write_json(path, obj, compact=True):
@@ -101,6 +179,18 @@ def to_world(face, u1, u2, v1, v2, d0, d1):
     raise ValueError(face)
 
 
+def boundary_cull(d, lo, hi):
+    eps = 1e-4
+    return {
+        "west": lo[0] < eps, "east": hi[0] > 16 - eps,
+        "down": lo[1] < eps, "up": hi[1] > 16 - eps,
+        "north": lo[2] < eps, "south": hi[2] > 16 - eps,
+    }[d]
+
+
+# =====================================================================
+# Manufactured blocks (bricks / setts / bark)
+# =====================================================================
 def grid_units(spec):
     """Raised units (u1, u2, v1, v2) on one face, clipped to 0..16."""
     pu, pv, ju, jv = spec["pu"], spec["pv"], spec["ju"], spec["jv"]
@@ -126,15 +216,6 @@ def grid_units(spec):
             for k in range(-1, nrows + 1):
                 add(u1, u2, off + k * pv + jv / 2, off + (k + 1) * pv - jv / 2)
     return out
-
-
-def boundary_cull(d, lo, hi):
-    eps = 1e-4
-    return {
-        "west": lo[0] < eps, "east": hi[0] > 16 - eps,
-        "down": lo[1] < eps, "up": hi[1] > 16 - eps,
-        "north": lo[2] < eps, "south": hi[2] > 16 - eps,
-    }[d]
 
 
 def build_model(name, spec):
@@ -189,7 +270,135 @@ def build_model(name, spec):
     }
 
 
-# ---------------- textures (16x16 placeholders, replace freely) ----------------
+# =====================================================================
+# Rock blocks (Phase 1): height-field relief on all six faces
+# =====================================================================
+def value_noise_grid(rng, g, scale):
+    n = int(g / scale) + 2
+    lat = [[rng.random() for _ in range(n)] for _ in range(n)]
+
+    def sample(x, y):
+        fx, fy = x / scale, y / scale
+        i, j = int(fx), int(fy)
+        tx, ty = fx - i, fy - j
+        a, b, c, d = lat[j][i], lat[j][i + 1], lat[j + 1][i], lat[j + 1][i + 1]
+        top, bot = a + (b - a) * tx, c + (d - c) * tx
+        return top + (bot - top) * ty
+
+    return [[sample(x + 0.5, y + 0.5) for x in range(g)] for y in range(g)]
+
+
+def rock_levels(spec, face):
+    """Depth level grid [row][col]: 0 = flush with the surface, 1 = shallow pit, 2 = deepest (core)."""
+    rng = random.Random(f"{spec['id']}:{face}")
+    g = ROCK_GRID
+    kind = spec["kind"]
+    if kind == "cobble":
+        pts = [(rng.uniform(0, g), rng.uniform(0, g)) for _ in range(spec["pts"])]
+        grid = []
+        for y in range(g):
+            row = []
+            for x in range(g):
+                ds = sorted(math.hypot(x + 0.5 - px, y + 0.5 - py) for px, py in pts)
+                edge = ds[1] - ds[0]
+                row.append(2 if edge < 0.55 else (1 if edge < 1.1 else 0))
+            grid.append(row)
+        return grid
+    noise = value_noise_grid(rng, g, spec["scale"])
+    if kind == "strata":
+        ph = rng.uniform(0, 6.28)
+        vals = [[0.55 * (0.5 + 0.5 * math.sin(y * 1.9 + ph)) + 0.45 * noise[y][x] for x in range(g)] for y in range(g)]
+    elif kind == "ridges":
+        ph = rng.uniform(0, 6.28)
+        vals = [[0.55 * (0.5 + 0.5 * math.sin(x * 1.9 + ph)) + 0.45 * noise[y][x] for x in range(g)] for y in range(g)]
+    else:
+        vals = noise
+    t1, t2 = spec["t1"], spec["t2"]
+    return [[0 if v < t1 else (1 if v < t2 else 2) for v in row] for row in vals]
+
+
+def build_rock_model(spec):
+    g = ROCK_GRID
+    cell = 16.0 / g
+    dmax = spec["d2"]
+    depths = [0.0, spec["d1"], spec["d2"]]
+    elements = []
+
+    # core: everything deeper than the deepest pit floor
+    elements.append({
+        "from": [r4(dmax)] * 3, "to": [r4(16 - dmax)] * 3,
+        "faces": {d: {"texture": "#all"} for d in DIRS},
+    })
+
+    for face in DIRS:
+        grid = rock_levels(spec, face)
+        ud1, ud2, vd1, vd2 = EDGE_DIR[face]
+        for j in range(g):
+            i = 0
+            while i < g:
+                lv = grid[j][i]
+                k = i
+                while k + 1 < g and grid[j][k + 1] == lv:
+                    k += 1
+                if depths[lv] < dmax - 1e-6:
+                    sides = []
+                    if i == 0 or grid[j][i - 1] > lv:
+                        sides.append(ud1)
+                    if k == g - 1 or grid[j][k + 1] > lv:
+                        sides.append(ud2)
+                    if j == 0 or any(grid[j - 1][x] > lv for x in range(i, k + 1)):
+                        sides.append(vd1)
+                    if j == g - 1 or any(grid[j + 1][x] > lv for x in range(i, k + 1)):
+                        sides.append(vd2)
+                    a, b = to_world(face, i * cell, (k + 1) * cell, j * cell, (j + 1) * cell, depths[lv], dmax)
+                    flo = [min(a[n], b[n]) for n in range(3)]
+                    fhi = [max(a[n], b[n]) for n in range(3)]
+                    outer = {"texture": "#all"}
+                    if depths[lv] < 1e-6:
+                        outer["cullface"] = face
+                    faces = {face: outer}
+                    for d in sides:
+                        fd = {"texture": "#all"}
+                        if boundary_cull(d, flo, fhi):
+                            fd["cullface"] = d
+                        faces[d] = fd
+                    elements.append({"from": [r4(v) for v in flo], "to": [r4(v) for v in fhi], "faces": faces})
+                i = k + 1
+
+    textures = {"particle": "#all", "all": spec["tex"]}
+    if spec["crystal"]:
+        textures["crystal"] = spec["crystal"]
+        elements.extend(crystal_elements(spec, dmax))
+    return {"parent": "minecraft:block/block", "textures": textures, "elements": elements}
+
+
+def crystal_elements(spec, dmax):
+    """Small tilted gem shards that poke out of the rock (like the ore clusters in reference screenshots)."""
+    rng = random.Random(spec["id"] + ":crystals")
+    normal_axis = {"north": "z", "south": "z", "east": "x", "west": "x", "up": "y", "down": "y"}
+    out = []
+    for face in rng.sample(DIRS, 3):
+        for _ in range(rng.randint(2, 3)):
+            w, h = rng.uniform(1.6, 3.2), rng.uniform(1.6, 3.2)
+            u, v = rng.uniform(1.0, 16 - 1.0 - w), rng.uniform(1.0, 16 - 1.0 - h)
+            prot = rng.uniform(0.3, 1.0)  # how far it sticks out beyond the surface (units)
+            a, b = to_world(face, u, u + w, v, v + h, -prot, dmax)
+            lo = [min(a[n], b[n]) for n in range(3)]
+            hi = [max(a[n], b[n]) for n in range(3)]
+            axis = rng.choice([x for x in "xyz" if x != normal_axis[face]])
+            angle = rng.choice([-45.0, -22.5, 22.5, 45.0])
+            origin = [(lo[n] + hi[n]) / 2 for n in range(3)]
+            out.append({
+                "from": [r4(x) for x in lo], "to": [r4(x) for x in hi],
+                "rotation": {"origin": [r4(x) for x in origin], "axis": axis, "angle": angle},
+                "faces": {d: {"texture": "#crystal"} for d in DIRS},
+            })
+    return out
+
+
+# =====================================================================
+# Placeholder textures for the manufactured blocks (16x16, replace freely)
+# =====================================================================
 def clamp(v):
     return max(0, min(255, int(v)))
 
@@ -269,50 +478,104 @@ def make_textures():
     save_tex("log_end", log_end, 8)
 
 
-# ---------------- remaining files ----------------
+# =====================================================================
+# Remaining files: blockstates, item models, loot, recipes, tags, lang, registry list
+# =====================================================================
+def loot_self(name):
+    return {
+        "type": "minecraft:block",
+        "pools": [{
+            "rolls": 1.0, "bonus_rolls": 0.0,
+            "entries": [{"type": "minecraft:item", "name": f"{MOD}:{name}"}],
+            "conditions": [{"condition": "minecraft:survives_explosion"}],
+        }],
+        "random_sequence": f"{MOD}:blocks/{name}",
+    }
+
+
+def loot_ore(name, drop):
+    item, cmin, cmax, formula = drop
+    funcs = []
+    if cmin != cmax:
+        funcs.append({"function": "minecraft:set_count",
+                      "count": {"type": "minecraft:uniform", "min": float(cmin), "max": float(cmax)}, "add": False})
+    bonus = {"function": "minecraft:apply_bonus", "enchantment": "minecraft:fortune", "formula": f"minecraft:{formula}"}
+    if formula == "uniform_bonus_count":
+        bonus["parameters"] = {"bonusMultiplier": 1}
+    funcs.append(bonus)
+    funcs.append({"function": "minecraft:explosion_decay"})
+    silk = {"condition": "minecraft:match_tool", "predicate": {"predicates": {
+        "minecraft:enchantments": [{"enchantments": "minecraft:silk_touch", "levels": {"min": 1}}]}}}
+    return {
+        "type": "minecraft:block",
+        "pools": [{
+            "rolls": 1.0, "bonus_rolls": 0.0,
+            "entries": [{"type": "minecraft:alternatives", "children": [
+                {"type": "minecraft:item", "name": f"{MOD}:{name}", "conditions": [silk]},
+                {"type": "minecraft:item", "name": item, "functions": funcs},
+            ]}],
+        }],
+        "random_sequence": f"{MOD}:blocks/{name}",
+    }
+
+
 def make_misc():
     lang = {"itemGroup.realdepth.main": "Real Depth"}
     tags = {"pickaxe": [], "axe": []}
+    tiers = {"stone": [], "iron": [], "diamond": []}
+    registry = []
 
-    for name, spec in BLOCKS.items():
-        write_json(ASSETS / "models" / "block" / f"{name}.json", build_model(name, spec))
-        write_json(ASSETS / "blockstates" / f"{name}.json",
-                   {"variants": {"": {"model": f"{MOD}:block/{name}"}}})
+    def common(name, title, model, tool, tier):
+        write_json(ASSETS / "models" / "block" / f"{name}.json", model)
+        write_json(ASSETS / "blockstates" / f"{name}.json", {"variants": {"": {"model": f"{MOD}:block/{name}"}}})
         write_json(ASSETS / "models" / "item" / f"{name}.json", {"parent": f"{MOD}:block/{name}"})
+        tags[tool].append(f"{MOD}:{name}")
+        if tier in tiers:
+            tiers[tier].append(f"{MOD}:{name}")
+        lang[f"block.{MOD}.{name}"] = title
 
-        write_json(DATA / "loot_table" / "blocks" / f"{name}.json", {
-            "type": "minecraft:block",
-            "pools": [{
-                "rolls": 1.0, "bonus_rolls": 0.0,
-                "entries": [{"type": "minecraft:item", "name": f"{MOD}:{name}"}],
-                "conditions": [{"condition": "minecraft:survives_explosion"}],
-            }],
-            "random_sequence": f"{MOD}:blocks/{name}",
-        }, compact=False)
-
-        kind, ing = spec["recipe"]
+    def recipe(name, kind, ing):
         if kind == "stonecutting":
             rec = {"type": "minecraft:stonecutting", "ingredient": {"item": ing},
                    "result": {"id": f"{MOD}:{name}", "count": 1}}
         else:
             rec = {"type": "minecraft:crafting_shapeless", "category": "building",
-                   "ingredients": [{"item": ing}],
-                   "result": {"id": f"{MOD}:{name}", "count": 1}}
+                   "ingredients": [{"item": ing}], "result": {"id": f"{MOD}:{name}", "count": 1}}
         write_json(DATA / "recipe" / f"{name}.json", rec, compact=False)
 
-        tags[spec["tool"]].append(f"{MOD}:{name}")
-        lang[f"block.{MOD}.{name}"] = spec["title"]
+    for name, spec in BLOCKS.items():
+        common(name, spec["title"], build_model(name, spec), spec["tool"], "none")
+        write_json(DATA / "loot_table" / "blocks" / f"{name}.json", loot_self(name), compact=False)
+        recipe(name, *spec["recipe"])
+        p = spec["props"]
+        registry.append(dict(id=name, hardness=p["hardness"], resistance=p["resistance"], sound=p["sound"],
+                             map=p["map"], tool=spec["tool"], tier="none",
+                             requires_tool=p["requires_tool"], unbreakable=False))
 
+    for spec in ROCKS:
+        name = spec["id"]
+        common(name, spec["title"], build_rock_model(spec), "pickaxe", spec["tier"])
+        if not spec["unbreakable"]:
+            loot = loot_ore(name, spec["drop"]) if spec["drop"] else loot_self(name)
+            write_json(DATA / "loot_table" / "blocks" / f"{name}.json", loot, compact=False)
+        if spec["ingredient"]:
+            recipe(name, "stonecutting", spec["ingredient"])
+        registry.append(dict(id=name, hardness=spec["hardness"], resistance=spec["resistance"], sound=spec["sound"],
+                             map=spec["map"], tool="pickaxe", tier=spec["tier"], requires_tool=True,
+                             unbreakable=spec["unbreakable"]))
+
+    mineable = RES / "data" / "minecraft" / "tags" / "block"
     for tool, vals in tags.items():
         if vals:
-            write_json(RES / "data" / "minecraft" / "tags" / "block" / "mineable" / f"{tool}.json",
-                       {"replace": False, "values": vals}, compact=False)
+            write_json(mineable / "mineable" / f"{tool}.json", {"replace": False, "values": vals}, compact=False)
+    for tier, vals in tiers.items():
+        if vals:
+            write_json(mineable / f"needs_{tier}_tool.json", {"replace": False, "values": vals}, compact=False)
     write_json(ASSETS / "lang" / "en_us.json", lang, compact=False)
+    write_json(RES / "realdepth_blocks.json", {"blocks": registry}, compact=False)
 
 
 if __name__ == "__main__":
     make_textures()
     make_misc()
-    for name, spec in BLOCKS.items():
-        depth = mm(spec["depth_mm"]) * DEPTH_BOOST
-        print(f"{name}: relief depth = {spec['depth_mm']} mm real -> {depth:.3f} unit (boost x{DEPTH_BOOST})")
+    print(f"manufactured blocks: {len(BLOCKS)}, rock blocks: {len(ROCKS)}")
