@@ -11,7 +11,7 @@ base {
 
 dependencies {
     minecraft "com.mojang:minecraft:${project.minecraft_version}"
-    // Mojang official mappings (yarn version নম্বর নিয়ে ঝামেলা এড়াতে)
+    // Mojang official mappings (avoids having to pin a Yarn version)
     mappings loom.officialMojangMappings()
     modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
     modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
