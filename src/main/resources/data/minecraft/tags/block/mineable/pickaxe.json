@@ -1,0 +1,7 @@
+{
+  "replace": false,
+  "values": [
+    "realdepth:real_bricks",
+    "realdepth:stone_setts"
+  ]
+}
