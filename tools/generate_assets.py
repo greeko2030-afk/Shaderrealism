@@ -27,6 +27,10 @@ DEPTH_BOOST = 3.0
 # Rock blocks: number of relief cells per face edge (cell = 16 / ROCK_GRID units).
 # Lower = lighter models (better for low-end PCs), higher = finer relief.
 ROCK_GRID = 8
+
+# "pebbles" rock kind (cobblestone, mossy cobblestone, cobbled deepslate):
+# number of individual stones per block face. Lower = lighter models.
+PEBBLES_PER_FACE = 16
 # ==================================================
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -93,7 +97,7 @@ BLOCKS = {
 # Phase 1: category "Stone & Underground".
 # Rock relief values (d1/d2 = relief depth levels in units) are ARTISTIC ESTIMATES scaled for
 # visibility, not measured data. Vanilla textures are reused (minecraft:block/...).
-# kind: noise | cobble | strata | ridges
+# kind: noise | cobble | pebbles | strata | ridges
 # ---------------------------------------------------------------
 ROCK_DEFAULTS = dict(kind="noise", scale=3.0, t1=0.42, t2=0.72, pts=9, hardness=1.5, resistance=6.0,
                      sound="stone", map="STONE", tier="none", crystal=None, drop=None,
@@ -122,13 +126,13 @@ ORES = [
 
 ROCKS = [
     rock("real_stone", "Real Stone", MC + "stone", 0.5, 1.1, ingredient="minecraft:stone"),
-    rock("real_cobblestone", "Real Cobblestone", MC + "cobblestone", 0.7, 1.5, kind="cobble",
+    rock("real_cobblestone", "Real Cobblestone", MC + "cobblestone", 0.0, 3.0, kind="pebbles",
          hardness=2.0, ingredient="minecraft:cobblestone"),
-    rock("real_mossy_cobblestone", "Real Mossy Cobblestone", MC + "mossy_cobblestone", 0.7, 1.5, kind="cobble",
+    rock("real_mossy_cobblestone", "Real Mossy Cobblestone", MC + "mossy_cobblestone", 0.0, 3.0, kind="pebbles",
          hardness=2.0, ingredient="minecraft:mossy_cobblestone"),
     rock("real_deepslate", "Real Deepslate", MC + "deepslate", 0.5, 1.1, kind="strata", hardness=3.0,
          sound="deepslate", map="DEEPSLATE", ingredient="minecraft:deepslate"),
-    rock("real_cobbled_deepslate", "Real Cobbled Deepslate", MC + "cobbled_deepslate", 0.7, 1.5, kind="cobble",
+    rock("real_cobbled_deepslate", "Real Cobbled Deepslate", MC + "cobbled_deepslate", 0.0, 3.0, kind="pebbles",
          hardness=3.5, sound="deepslate", map="DEEPSLATE", ingredient="minecraft:cobbled_deepslate"),
     rock("real_andesite", "Real Andesite", MC + "andesite", 0.4, 0.9, ingredient="minecraft:andesite"),
     rock("real_diorite", "Real Diorite", MC + "diorite", 0.4, 0.9, map="QUARTZ", ingredient="minecraft:diorite"),
@@ -147,6 +151,28 @@ ROCKS.append(rock("real_ancient_debris", "Real Ancient Debris", MC + "ancient_de
                   hardness=30.0, resistance=1200.0, sound="debris", map="COLOR_BROWN", tier="diamond",
                   ingredient="minecraft:ancient_debris"))
 ROCKS.append(rock("real_bedrock", "Real Bedrock", MC + "bedrock", 0.8, 1.8, unbreakable=True))
+
+
+# Every rock block uses the deep "pebbles" relief. style = stone shape, depth = pit depth in units.
+DEEP_STYLE = {
+    "real_stone": ("angular", 2.4),
+    "real_cobblestone": ("boulder", 3.0),
+    "real_mossy_cobblestone": ("boulder", 3.0),
+    "real_deepslate": ("slab", 2.6),
+    "real_cobbled_deepslate": ("boulder", 3.0),
+    "real_andesite": ("angular", 2.2),
+    "real_diorite": ("angular", 2.2),
+    "real_granite": ("angular", 2.6),
+    "real_tuff": ("blob", 2.4),
+    "real_calcite": ("blob", 1.4),
+    "real_dripstone_block": ("column", 2.6),
+    "real_ancient_debris": ("angular", 2.8),
+    "real_bedrock": ("rubble", 3.2),
+}
+for _spec in ROCKS:
+    _style, _depth = DEEP_STYLE.get(_spec["id"], ("angular", 2.4) if _spec["id"].endswith("_ore") else (None, None))
+    if _style:
+        _spec.update(kind="pebbles", style=_style, d1=0.0, d2=_depth)
 
 
 def write_json(path, obj, compact=True):
@@ -318,6 +344,8 @@ def rock_levels(spec, face):
 
 
 def build_rock_model(spec):
+    if spec["kind"] == "pebbles":
+        return build_pebble_model(spec)
     g = ROCK_GRID
     cell = 16.0 / g
     dmax = spec["d2"]
@@ -364,6 +392,83 @@ def build_rock_model(spec):
                         faces[d] = fd
                     elements.append({"from": [r4(v) for v in flo], "to": [r4(v) for v in fhi], "faces": faces})
                 i = k + 1
+
+    textures = {"particle": "#all", "all": spec["tex"]}
+    if spec["crystal"]:
+        textures["crystal"] = spec["crystal"]
+        elements.extend(crystal_elements(spec, dmax))
+    return {"parent": "minecraft:block/block", "textures": textures, "elements": elements}
+
+
+# Stone shapes used by the "pebbles" rock kind.
+#   r: half-width range (units)      asp: (u, v) stretch of the footprint
+#   tilt: chance a stone is tilted   spin: add a 45-degree copy (rounder outline)
+#   top_max: max height variation of the stone tops (units)
+PEBBLE_STYLES = {
+    "boulder": dict(r=(1.7, 2.5), asp=(1.0, 1.0), tilt=0.6, spin=True, top_max=1.1),     # rounded cobbles
+    "angular": dict(r=(1.9, 2.8), asp=(1.0, 1.0), tilt=0.35, spin=False, top_max=1.1),   # chunky broken rock
+    "slab": dict(r=(1.5, 2.2), asp=(1.8, 0.75), tilt=0.25, spin=False, top_max=0.9),     # wide flat plates
+    "blob": dict(r=(2.4, 3.2), asp=(1.0, 1.0), tilt=0.7, spin=True, top_max=0.8),        # soft large lumps
+    "column": dict(r=(1.4, 2.0), asp=(0.65, 1.8), tilt=0.2, spin=False, top_max=1.1),    # vertical ridges
+    "rubble": dict(r=(1.5, 2.3), asp=(1.0, 1.0), tilt=0.75, spin=True, top_max=1.1),     # rough broken rubble
+}
+
+
+def build_pebble_model(spec):
+    """Deep relief made of individual stones on all six faces (see PEBBLE_STYLES).
+
+    The gaps between stones show the dark inset core, which gives real depth without any shader.
+    """
+    rng = random.Random(spec["id"] + ":pebbles")
+    style = PEBBLE_STYLES[spec["style"]]
+    dmax = spec["d2"]
+    normal_axis = {"north": "z", "south": "z", "east": "x", "west": "x", "up": "y", "down": "y"}
+    elements = [{
+        "from": [r4(dmax)] * 3, "to": [r4(16 - dmax)] * 3,
+        "faces": {d: {"texture": "#all"} for d in DIRS},
+    }]
+
+    def add_box(face, cu, cv, hu, hv, top, bottom, rot_axis=None, angle=0.0):
+        a, b = to_world(face, cu - hu, cu + hu, cv - hv, cv + hv, top, bottom)
+        lo = [min(a[n], b[n]) for n in range(3)]
+        hi = [max(a[n], b[n]) for n in range(3)]
+        faces = {}
+        for d in DIRS:
+            if d == OPP[face]:
+                continue
+            fd = {"texture": "#all"}
+            if rot_axis is None and boundary_cull(d, lo, hi):
+                fd["cullface"] = d
+            faces[d] = fd
+        el = {"from": [r4(x) for x in lo], "to": [r4(x) for x in hi], "faces": faces}
+        if rot_axis:
+            origin = [(lo[n] + hi[n]) / 2 for n in range(3)]
+            el["rotation"] = {"origin": [r4(x) for x in origin], "axis": rot_axis, "angle": angle}
+        elements.append(el)
+
+    for face in DIRS:
+        stones = []
+        tries = 0
+        while len(stones) < PEBBLES_PER_FACE and tries < 4000:
+            tries += 1
+            r = rng.uniform(*style["r"])
+            hu, hv = r * style["asp"][0], r * style["asp"][1]
+            cu = rng.uniform(hu + 0.7, 16 - hu - 0.7)
+            cv = rng.uniform(hv + 0.7, 16 - hv - 0.7)
+            rad = (hu + hv) / 2
+            if all(math.hypot(cu - s[0], cv - s[1]) >= (rad + s[4]) * 0.72 for s in stones):
+                stones.append((cu, cv, hu, hv, rad))
+        for (cu, cv, hu, hv, rad) in stones:
+            top = rng.uniform(0.0, style["top_max"]) if rng.random() < 0.75 else 0.0
+            if rng.random() < style["tilt"]:
+                top = max(top, 0.8)  # a tilted stone rises ~0.8 unit at one edge; keep it near the surface
+                axis = rng.choice([c for c in "xyz" if c != normal_axis[face]])
+                add_box(face, cu, cv, hu, hv, top, dmax, axis, rng.choice([-22.5, 22.5]))
+            else:
+                add_box(face, cu, cv, hu, hv, top, dmax)
+            if style["spin"]:
+                # smaller copy spun 45 degrees around the face normal -> octagon-like outline
+                add_box(face, cu, cv, hu * 0.82, hv * 0.82, top + 0.2, dmax, normal_axis[face], 45.0)
 
     textures = {"particle": "#all", "all": spec["tex"]}
     if spec["crystal"]:
