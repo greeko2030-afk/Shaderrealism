@@ -1,1 +1,19 @@
-
+{
+  "schemaVersion": 1,
+  "id": "realdepth",
+  "version": "${version}",
+  "name": "Real Depth",
+  "description": "Blocks with fixed, real-world-scaled 3D relief (brick mortar joints, stone setts, tree bark). No shader required.",
+  "authors": [],
+  "license": "MIT",
+  "environment": "*",
+  "entrypoints": {
+    "main": ["com.realdepth.RealDepth"]
+  },
+  "depends": {
+    "fabricloader": ">=0.16.0",
+    "minecraft": "1.21.1",
+    "java": ">=21",
+    "fabric-api": "*"
+  }
+}
